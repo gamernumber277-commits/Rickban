@@ -1,0 +1,289 @@
+ package games;
+
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.*;
+import java.util.ArrayList;
+import java.util.LinkedList;
+import java.util.Random;
+
+public class Games extends JPanel implements KeyListener {
+
+    // Player Physics (integers)
+    private int x = 50, y = 300;
+    private int vx = 0, vy = 0;
+    private final int SPEED = 7;
+    private final int GRAVITY = 1;
+    private final int JUMP_FORCE = -15;
+    private final int BOX_SIZE = 35;
+
+    // Enemy Shadow
+    private int ex = -100, ey = 300;
+    private LinkedList<Point> playerHistory = new LinkedList<>();
+    private final int ENEMY_DELAY = 25;
+
+    // Player State
+    private boolean left, right, jumpPressed, canDoubleJump, onGround;
+    private int level = 1, score = 0, health = 3;
+    private boolean isDead = false;
+
+    // Quiz
+    private int correctAnswer = 0;
+    private String levelQuestion = "";
+    private String[] optionsText = new String[4];
+
+    private Random random = new Random();
+    private ArrayList<Rectangle> platforms = new ArrayList<>();
+    private ArrayList<Rectangle> answerPlatforms = new ArrayList<>();
+
+    public Games() {
+        setPreferredSize(new Dimension(1200, 800));
+        setFocusable(true);
+        addKeyListener(this);
+        loadLevel();
+        new Timer(16, e -> update()).start();
+    }
+
+    // ------------------- LEVEL GENERATION -------------------
+    private void loadLevel() {
+        x = 50; y = 300; vx = 0; vy = 0;
+        ex = -100; ey = 300;
+        playerHistory.clear();
+        platforms.clear();
+        answerPlatforms.clear();
+
+        generateRandomQuestion();
+        generateParkourPlatforms();
+        generateAnswerPlatforms();
+    }
+
+    // Random platforms for main parkour
+    private void generateParkourPlatforms() {
+        int currX = 20;
+        int currY = 550;
+
+        for (int i = 0; i < 6; i++) {
+            int width = 90 + random.nextInt(40);
+            platforms.add(new Rectangle(currX, currY, width, 15));
+
+            // Horizontal gaps: small or tricky for double jump
+            if (i == 2 || i == 4) currX += 160 + random.nextInt(40);
+            else currX += 100 + random.nextInt(50);
+
+            // Vertical change small and playable
+            currY += random.nextInt(121) - 60;
+            currY = Math.max(250, Math.min(680, currY));
+        }
+    }
+
+    // Answer platforms: each with its own distinct path
+    private void generateAnswerPlatforms() {
+        Rectangle lastPlatform = platforms.get(platforms.size() - 1);
+        int baseX = lastPlatform.x + 120;
+
+        for (int i = 0; i < 4; i++) {
+            int answerX = baseX + i * 180; // stagger X so platforms don’t merge
+
+            boolean goUp = random.nextBoolean();
+            int answerY;
+            if (goUp) {
+                answerY = lastPlatform.y - (50 + random.nextInt(150));
+                answerY = Math.max(100, answerY);
+
+                // Connector platform below answer for safe jump
+                platforms.add(new Rectangle(answerX - 60, answerY + 80, 100, 15));
+            } else {
+                answerY = lastPlatform.y + (50 + random.nextInt(100));
+                answerY = Math.min(680, answerY);
+
+                // Optional connector for smoother drop
+                platforms.add(new Rectangle(answerX - 60, lastPlatform.y + 30, 100, 15));
+            }
+
+            // Create the answer platform
+            answerPlatforms.add(new Rectangle(answerX, answerY, 130, 40));
+        }
+    }
+
+    private void generateRandomQuestion() {
+        int a = random.nextInt(10) + level;
+        int b = random.nextInt(10) + 2;
+        boolean isMath = random.nextBoolean();
+
+        if (isMath) {
+            levelQuestion = "MATH: " + a + " x " + b + " = ?";
+            correctAnswer = a * b;
+        } else {
+            levelQuestion = "SCIENCE: F=ma, m=" + a + ", a=" + b + "?";
+            correctAnswer = a * b;
+        }
+
+        int correctIdx = random.nextInt(4);
+        for (int i = 0; i < 4; i++) {
+            if (i == correctIdx) optionsText[i] = String.valueOf(correctAnswer);
+            else optionsText[i] = String.valueOf(correctAnswer + (random.nextInt(15) + 1) * (random.nextBoolean() ? 1 : -1));
+        }
+    }
+
+    // ------------------- GAME UPDATE -------------------
+    private void update() {
+        if (isDead) { repaint(); return; }
+
+        // Player movement
+        vx = 0;
+        if (left) vx = -SPEED;
+        if (right) vx = SPEED;
+        vy += GRAVITY;
+
+        int nextX = x + vx;
+        int nextY = y + vy;
+
+        // Collision detection
+        Rectangle playerBounds = new Rectangle(nextX, nextY, BOX_SIZE, BOX_SIZE);
+        onGround = false;
+
+        for (Rectangle p : platforms) {
+            if (nextX + BOX_SIZE > p.x && nextX < p.x + p.width) {
+                if (y + BOX_SIZE <= p.y && nextY + BOX_SIZE >= p.y - 5) { // landing tolerance
+                    nextY = p.y - BOX_SIZE;
+                    vy = 0;
+                    onGround = true;
+                    canDoubleJump = true;
+                }
+            }
+        }
+
+        x = nextX;
+        y = nextY;
+
+        // Enemy shadow follow
+        playerHistory.add(new Point(x, y));
+        if (playerHistory.size() > ENEMY_DELAY) {
+            Point p = playerHistory.removeFirst();
+            ex += Math.signum(p.x - ex) * Math.min(5, Math.abs(p.x - ex));
+            ey += Math.signum(p.y - ey) * Math.min(5, Math.abs(p.y - ey));
+        }
+
+        // Fall check
+        if (y > getHeight()) damagePlayer();
+
+        // Enemy collision
+        Rectangle enemyBounds = new Rectangle(ex, ey, BOX_SIZE, BOX_SIZE);
+        if (playerBounds.intersects(enemyBounds) && playerHistory.size() >= ENEMY_DELAY) {
+            damagePlayer();
+        }
+
+        // Answer selection
+        for (int i = 0; i < answerPlatforms.size(); i++) {
+            if (playerBounds.intersects(answerPlatforms.get(i))) {
+                checkAnswer(i);
+                return;
+            }
+        }
+
+        repaint();
+    }
+
+    private void damagePlayer() {
+        health--;
+        if (health <= 0) isDead = true;
+        loadLevel();
+    }
+
+    private void checkAnswer(int index) {
+        if (Integer.parseInt(optionsText[index]) == correctAnswer) {
+            score++; level++;
+        } else {
+            health--;
+            if (health <= 0) isDead = true;
+        }
+        loadLevel();
+    }
+
+    // ------------------- RENDER -------------------
+    @Override
+    protected void paintComponent(Graphics g) {
+        super.paintComponent(g);
+        Graphics2D g2 = (Graphics2D) g;
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+
+        // Enemy Shadow
+        g2.setColor(new Color(0, 0, 0, 150));
+        g2.fillRoundRect(ex, ey, BOX_SIZE, BOX_SIZE, 10, 10);
+
+        // Player
+        g2.setColor(Color.RED);
+        g2.fillRoundRect(x, y, BOX_SIZE, BOX_SIZE, 8, 8);
+
+        // Platforms
+        g2.setColor(new Color(60, 60, 60));
+        for (Rectangle p : platforms) g2.fill(p);
+
+        // Answer Platforms
+        for (int i = 0; i < 4; i++) {
+            Rectangle ap = answerPlatforms.get(i);
+            g2.setColor(new Color(180, 0, 255));
+            g2.fillRoundRect(ap.x, ap.y, ap.width, ap.height, 10, 10);
+            g2.setColor(Color.WHITE);
+            g2.setFont(new Font("Arial", Font.BOLD, 18));
+            g2.drawString(optionsText[i], ap.x + 40, ap.y + 25);
+        }
+
+        // HUD
+        g2.setColor(Color.BLACK);
+        g2.setFont(new Font("Arial", Font.BOLD, 22));
+        g2.drawString(levelQuestion, 40, 50);
+        g2.setFont(new Font("Arial", Font.PLAIN, 16));
+        g2.drawString("Health: " + health + " | Score: " + score + " | Stay ahead of the shadow!", 40, 80);
+
+        if (isDead) {
+            g2.setColor(new Color(0,0,0,220));
+            g2.fillRect(0,0,getWidth(),getHeight());
+            g2.setColor(Color.WHITE);
+            g2.drawString("THE SHADOW CAUGHT YOU - Press R", 450, 400);
+        }
+    }
+
+    // ------------------- INPUT -------------------
+    @Override
+    public void keyPressed(KeyEvent e) {
+        int k = e.getKeyCode();
+        if (k == KeyEvent.VK_A || k == KeyEvent.VK_LEFT) left = true;
+        if (k == KeyEvent.VK_D || k == KeyEvent.VK_RIGHT) right = true;
+        if (k == KeyEvent.VK_SPACE || k == KeyEvent.VK_W || k == KeyEvent.VK_UP) {
+            if (!jumpPressed) {
+                if (onGround) {
+                    vy = JUMP_FORCE;
+                    canDoubleJump = true;
+                } else if (canDoubleJump) {
+                    vy = JUMP_FORCE * 3 / 4;
+                    canDoubleJump = false;
+                }
+            }
+            jumpPressed = true;
+        }
+        if (isDead && k == KeyEvent.VK_R) {
+            level = 1; score = 0; health = 3; isDead = false; loadLevel();
+        }
+    }
+
+    @Override
+    public void keyReleased(KeyEvent e) {
+        int k = e.getKeyCode();
+        if (k == KeyEvent.VK_A || k == KeyEvent.VK_LEFT) left = false;
+        if (k == KeyEvent.VK_D || k == KeyEvent.VK_RIGHT) right = false;
+        if (k == KeyEvent.VK_SPACE || k == KeyEvent.VK_W || k == KeyEvent.VK_UP) jumpPressed = false;
+    }
+
+    @Override public void keyTyped(KeyEvent e) {}
+
+    // ------------------- MAIN -------------------
+    public static void main(String[] args) {
+        JFrame f = new JFrame("Nightmare Quiz Parkour - Separate Paths for Answers");
+        f.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        f.add(new Games());
+        f.pack();
+        f.setLocationRelativeTo(null);
+        f.setVisible(true);
+    }
+}
